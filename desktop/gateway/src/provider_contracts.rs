@@ -108,7 +108,7 @@ pub(crate) fn codex_contract_from_runtime(
         || runtime.endpoint_policy != "gateway_managed_official"
         || runtime.endpoint_join != EndpointJoin::ManagedOfficial
         || runtime.api_key_env.is_some()
-        || runtime.upstream_client_version.as_deref() != Some("0.144.4")
+        || runtime.upstream_client_version.as_deref() != Some("0.174.0")
     {
         return Err("Codex provider contract is invalid".into());
     }
@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(contract.read_idle_timeout, Duration::from_secs(300));
         assert_eq!(contract.normal_ttl_seconds, 300);
         assert_eq!(contract.stale_ttl_seconds, 86_400);
-        assert_eq!(contract.model_catalog_client_version, "0.144.4");
+        assert_eq!(contract.model_catalog_client_version, "0.174.0");
     }
 
     #[test]

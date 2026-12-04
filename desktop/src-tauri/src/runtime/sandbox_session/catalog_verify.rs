@@ -57,9 +57,22 @@ pub(super) fn verify_gateway_model_catalog(
             || ids.iter().any(|id| {
                 !id.starts_with("claude-csswitch-codex-") && !is_science_canonical_role_model(id)
             })
-            || SCIENCE_CANONICAL_ROLE_MODEL_IDS
-                .iter()
-                .any(|canonical| !unique.contains(canonical))
+            || !match value
+                .pointer("/diagnostics/role_alias_mode")
+                .and_then(Value::as_str)
+            {
+                Some("explicit_only") => {
+                    cfg!(feature = "acceptance-build")
+                        && ids.iter().all(|id| {
+                            id.strip_prefix("claude-csswitch-codex-")
+                                .is_some_and(|raw| !raw.is_empty())
+                        })
+                }
+                None | Some("standard") => SCIENCE_CANONICAL_ROLE_MODEL_IDS
+                    .iter()
+                    .all(|canonical| unique.contains(canonical)),
+                _ => false,
+            }
         {
             return Err("Codex published model snapshot 为空或包含非法 alias".into());
         }
