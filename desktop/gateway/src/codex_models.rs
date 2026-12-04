@@ -380,6 +380,13 @@ impl CodexModelsSnapshot {
                 "stale": self.source == CatalogSource::StaleCache,
                 "age_seconds": self.age_seconds,
                 "generation": self.published_generation,
+                "role_alias_mode": if !self.models.is_empty()
+                    && self.models.iter().all(|m| m.use_responses_lite)
+                {
+                    "explicit_only"
+                } else {
+                    "standard"
+                },
             },
         })
     }
@@ -1976,6 +1983,8 @@ mod tests {
                 "claude-csswitch-codex-gpt-5.6-luna",
             ]
         );
+        assert_eq!(data.len(), 3);
+        assert_eq!(response["diagnostics"]["role_alias_mode"], "explicit_only");
         assert_eq!(data[0]["display_name"], "Codex / GPT-5.6-Sol");
         assert_eq!(data[1]["display_name"], "Codex / GPT-5.6-Terra");
         assert_eq!(data[2]["display_name"], "Codex / GPT-5.6-Luna");
@@ -2054,7 +2063,7 @@ mod tests {
         let catalog = CodexModelCatalog::production(root.clone(), &contract).unwrap();
         assert_eq!(
             catalog.endpoint,
-            "https://chatgpt.com/backend-api/codex/models?client_version=0.144.4"
+            "https://chatgpt.com/backend-api/codex/models?client_version=0.174.0"
         );
         assert!(!catalog.endpoint.ends_with(env!("CARGO_PKG_VERSION")));
         let _ = fs::remove_dir_all(root);

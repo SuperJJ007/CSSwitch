@@ -67,6 +67,19 @@ fn dynamic_catalog_cold_response_uses_one_long_local_request() {
 }
 
 #[test]
+fn dynamic_catalog_explicit_only_is_acceptance_scoped() {
+    let body = r#"{
+        "data":[{"id":"claude-csswitch-codex-gpt-6.2-astra"}],
+        "diagnostics":{"role_alias_mode":"explicit_only"}
+    }"#;
+    let (port, _, server) = serve_models_after(Duration::ZERO, body);
+    let profile = profile_with_policy(ModelPolicy::DynamicCatalog);
+    let result = verify_gateway_model_catalog(port, "test-secret", &profile);
+    server.join().unwrap();
+    assert_eq!(result.is_ok(), cfg!(feature = "acceptance-build"));
+}
+
+#[test]
 fn dynamic_catalog_still_rejects_empty_or_non_codex_aliases() {
     for body in [
         r#"{"data":[]}"#,
