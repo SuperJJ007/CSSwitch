@@ -11,7 +11,9 @@ use crate::config::GatewayConfig;
 use crate::{codex_models, codex_transport, connect, models};
 
 use self::http_codec::{invalid_request_json, not_found_json, read_head};
-use self::inference_dispatch::{handle_get, handle_post, CodexComponents, RequestNonceGenerator};
+use self::inference_dispatch::{
+    handle_get, handle_post, trace_model_catalog, CodexComponents, RequestNonceGenerator,
+};
 use self::skill_bridge_host::start_skill_install_bridge;
 
 const MAX_ACTIVE_CONNECTIONS: usize = 128;
@@ -147,6 +149,12 @@ pub fn serve(cfg: GatewayConfig) -> Result<(), String> {
     let relay_models = Arc::new(models::RelayModelCache::default());
     let connection_budget = Arc::new(ConnectionBudget::new(MAX_ACTIVE_CONNECTIONS));
     let listener = TcpListener::bind(("127.0.0.1", cfg.port)).map_err(|e| e.to_string())?;
+    if cfg.intent == crate::config::GatewayIntent::Formal
+        && cfg.provider != "codex"
+        && trace_model_catalog()
+    {
+        eprintln!("model_catalog_trace enabled");
+    }
     if let Err(error) = start_skill_install_bridge(&cfg) {
         eprintln!("Skill install host unavailable (gateway continues): {error}");
     }

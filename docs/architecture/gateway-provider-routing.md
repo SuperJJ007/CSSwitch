@@ -80,6 +80,14 @@ reviewer 或后续 tool-result 请求；Gateway 用 static model resolver 固定
 Science 没有 executor 的同名 client tool。标题、reviewer、environment/kernel 失败也不能
 反向写成主模型请求失败。
 
+从终端启动 Desktop 时，可以为正式 Gateway 显式开启以下诊断或实验开关：
+
+- `CSSWITCH_TRACE_MODEL_CATALOG=1`：为静态目录记录启用标记和 `/v1/models` 的
+  响应状态；成功时附目录条目数。日志不含请求路径、凭据或正文。
+- `CSSWITCH_OPENAI_CHAT_STREAM=1`：仅在自定义 OpenAI Chat 路由收到流式请求时，
+  请求上游 SSE 并提前转发首个文本或 thinking 块。工具参数和签名仍在收到
+  `[DONE]`、验证完整响应后返回。两个开关均默认关闭。
+
 Kimi 的 Anthropic-compatible 路由采用以下窄兼容：
 
 - 保留 Kimi 实际支持的 `web_search_*` 声明，以及响应中的 `server_tool_use` /

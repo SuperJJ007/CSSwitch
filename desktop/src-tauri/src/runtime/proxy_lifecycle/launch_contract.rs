@@ -15,6 +15,14 @@ fn formal_proxy_env(launch: &FormalGatewayPlan) -> Result<Vec<(String, String)>,
     }
     if let Some(catalog) = &launch.static_model_catalog {
         env.push(("CSSWITCH_STATIC_MODEL_CATALOG_V1".into(), catalog.clone()));
+        if std::env::var("CSSWITCH_TRACE_MODEL_CATALOG").as_deref() == Ok("1") {
+            env.push(("CSSWITCH_TRACE_MODEL_CATALOG".into(), "1".into()));
+        }
+        if launch.adapter == "openai-custom"
+            && std::env::var("CSSWITCH_OPENAI_CHAT_STREAM").as_deref() == Ok("1")
+        {
+            env.push(("CSSWITCH_OPENAI_CHAT_STREAM".into(), "1".into()));
+        }
     }
     if launch.endpoint_policy == crate::provider_contracts::EndpointPolicy::ProfileRequired {
         if is_openai_adapter(&launch.adapter) {

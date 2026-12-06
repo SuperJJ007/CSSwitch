@@ -5,6 +5,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
+pub(crate) mod stream;
+
 type HmacSha256 = Hmac<Sha256>;
 
 const REASONING_SIGNATURE_PREFIX: &str = "csswitch.openai-chat-thinking.v1";
