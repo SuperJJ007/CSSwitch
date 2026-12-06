@@ -64,6 +64,25 @@ pub(crate) fn science_safe_display_name(id: &str, candidate: &str) -> String {
     candidate.to_string()
 }
 
+pub(crate) fn static_catalog_display_name(id: &str, candidate: &str) -> String {
+    // Science treats lowercase, hyphenated labels as internal identifiers.
+    if candidate == id
+        && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && id.contains('-')
+        && id.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+    {
+        if let Some(display_name) = humanize_model_id(id) {
+            return display_name;
+        }
+    }
+    science_safe_display_name(id, candidate)
+}
+
 /// Process-local relay model discovery cache.
 ///
 /// The cache deliberately has no TTL, persistence, or cross-process sharing. Only a

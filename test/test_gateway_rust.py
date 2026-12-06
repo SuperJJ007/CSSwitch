@@ -623,10 +623,14 @@ class RustGatewayLoopback(unittest.TestCase):
             return b"".join(chunks), time.monotonic() - started
 
     def test_auth_and_models(self):
-        proc, port = self.start_gateway()
+        secret = "catalog-fixture-secret"
+        private_query = "catalog-fixture-query"
+        proc, port = self.start_gateway(
+            secret=secret, env_overrides={"CSSWITCH_TRACE_MODEL_CATALOG": "1"}
+        )
         try:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/v1/models")
+            conn.request("GET", f"/v1/models?diagnostic={private_query}")
             forbidden = conn.getresponse()
             self.assertEqual(forbidden.status, 403)
             forbidden_body = json.loads(forbidden.read())
@@ -635,11 +639,12 @@ class RustGatewayLoopback(unittest.TestCase):
             self.assertEqual(forbidden_body["error"]["type"], "permission_error")
 
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/secret/v1/models")
+            conn.request("GET", f"/{secret}/v1/models?limit=1000&diagnostic={private_query}")
             resp = conn.getresponse()
             body = json.loads(resp.read())
             conn.close()
             self.assertEqual(resp.status, 200)
+            model_count = len(body["data"])
             self.assertEqual(body["first_id"], "claude-opus-4-8")
             self.assertEqual(body["last_id"], SCIENCE_CANONICAL_ROLE_IDS[-1])
             self.assertEqual(body["data"][-1]["id"], body["last_id"])
@@ -650,7 +655,7 @@ class RustGatewayLoopback(unittest.TestCase):
             )
 
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            conn.request("GET", "/secret/health")
+            conn.request("GET", f"/{secret}/health")
             resp = conn.getresponse()
             body = json.loads(resp.read())
             conn.close()
@@ -665,7 +670,15 @@ class RustGatewayLoopback(unittest.TestCase):
             self.assertEqual(body["provider_contract_id"], "deepseek-native")
             self.assertEqual(body["provider_contract_digest"], PROVIDER_CONTRACT_DIGEST)
         finally:
-            self.stop_gateway(proc)
+            _, stderr = self.stop_gateway(proc)
+        self.assertIn("model_catalog_trace enabled", stderr.splitlines())
+        catalog_lines = [line for line in stderr.splitlines() if line.startswith("model_catalog ")]
+        self.assertEqual(
+            catalog_lines,
+            ["model_catalog status=403", f"model_catalog status=200 model_count={model_count}"],
+        )
+        self.assertNotIn(secret, stderr)
+        self.assertNotIn(private_query, stderr)
 
     def test_models_response_replaces_default_with_science_safe_upstream_name(self):
         selector = "claude-csswitch-relay-real-model-123456789abc"
@@ -694,6 +707,85 @@ class RustGatewayLoopback(unittest.TestCase):
             self.assertNotEqual(body["data"][0]["display_name"].lower(), "default")
         finally:
             self.stop_gateway(proc)
+
+    def test_opt_in_chat_stream_delivers_reasoning_before_upstream_finishes(self):
+        release = threading.Event()
+        requests = []
+
+        class Producer(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                prefix = {"id": "chatcmpl_fixture", "choices": [
+                    {"index": 0, "delta": {"role": "assistant", "reasoning_content": "outline"}}
+                ]}
+                self.wfile.write(b"data: " + json.dumps(prefix).encode() + b"\n\n")
+                self.wfile.flush()
+                if not release.wait(5):
+                    return
+                for chunk in (
+                    {"id": "chatcmpl_fixture", "choices": [{"index": 0, "delta": {
+                        "tool_calls": [{"index": 0, "id": "call_fixture", "type": "function",
+                                        "function": {"name": "lookup", "arguments": '{"x":'}}]
+                    }}]},
+                    {"id": "chatcmpl_fixture", "choices": [{"index": 0, "delta": {
+                        "tool_calls": [{"index": 0, "function": {"arguments": "2}"}}]
+                    }, "finish_reason": "tool_calls"}]},
+                    {"id": "chatcmpl_fixture", "choices": [],
+                     "usage": {"prompt_tokens": 7, "completion_tokens": 3}},
+                ):
+                    self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+                self.wfile.write(b"data: [DONE]\n\n")
+
+            def log_message(self, *_):
+                pass
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), Producer)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        proc = None
+        conn = None
+        try:
+            proc, port = self.start_current_gateway(
+                provider="openai-custom",
+                openai_base_url=f"http://127.0.0.1:{upstream.server_port}/v1",
+                openai_model="fixture-model",
+                env_overrides={"CSSWITCH_OPENAI_CHAT_STREAM": "1"},
+            )
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            conn.request("POST", "/secret/v1/messages", body=json.dumps({
+                "model": "claude-opus-4-8", "max_tokens": 32, "stream": True,
+                "messages": [{"role": "user", "content": "Test"}],
+                "tools": [{"name": "lookup", "input_schema": {"type": "object"}}],
+            }), headers={"Content-Type": "application/json"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIs(requests[0]["stream"], True)
+            early = b""
+            while b'"thinking_delta"' not in early:
+                line = response.readline()
+                self.assertTrue(line, "response closed before forwarding first thinking delta")
+                early += line
+            release.set()
+            final = early + response.read()
+            self.assertIn(b'"signature_delta"', final)
+            self.assertIn(b'"input_json_delta"', final)
+            self.assertIn(b'"stop_reason":"tool_use"', final)
+            self.assertIn(b'"input_tokens":7', final)
+            self.assertEqual(final.count(b"event: message_start"), 1)
+            self.assertEqual(final.count(b"event: message_stop"), 1)
+            self.assertEqual(final.count(b'"thinking":"outline"'), 1)
+        finally:
+            release.set()
+            if conn is not None:
+                conn.close()
+            if proc is not None:
+                self.stop_gateway(proc)
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(timeout=3)
 
     def test_formal_five_model_whitelist_routes_exact_upstream_ids(self):
         upstream = MockUpstream(json.dumps({

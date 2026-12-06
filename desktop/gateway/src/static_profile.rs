@@ -51,6 +51,17 @@ struct WireRoute {
     capabilities: WireRouteCapabilities,
 }
 
+impl WireRoute {
+    fn catalog_display_name(&self) -> String {
+        let candidate = if self.display_name.trim().eq_ignore_ascii_case("default") {
+            &self.upstream_model
+        } else {
+            &self.display_name
+        };
+        crate::models::static_catalog_display_name(&self.upstream_model, candidate)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireRoles {
@@ -321,19 +332,10 @@ impl StaticProfileResolver {
             .into_iter()
             .map(|index| {
                 let route = &self.routes[index];
-                // 旧配置可能把内部占位词 `default` 写进展示名。Science
-                // 应展示用户实际配置的 upstream 模型，而不是伪模型名称。
-                let raw_display = if route.display_name.trim().eq_ignore_ascii_case("default") {
-                    &route.upstream_model
-                } else {
-                    &route.display_name
-                };
-                let display_name =
-                    crate::models::science_safe_display_name(&route.upstream_model, raw_display);
                 json!({
                     "type": "model",
                     "id": route.selector_id,
-                    "display_name": display_name,
+                    "display_name": route.catalog_display_name(),
                     "supports_tools": route.supports_tools,
                     "capabilities": {
                         "reasoning_round_trip": match route.capabilities.reasoning_round_trip {
@@ -357,14 +359,10 @@ impl StaticProfileResolver {
                 continue;
             };
             let route = resolved.route;
-            let route_display = crate::models::science_safe_display_name(
-                &route.upstream_model,
-                &route.display_name,
-            );
             data.push(json!({
                 "type": "model",
                 "id": id,
-                "display_name": route_display,
+                "display_name": route.catalog_display_name(),
                 "supports_tools": route.supports_tools,
                 "capabilities": {
                     "reasoning_round_trip": match route.capabilities.reasoning_round_trip {
@@ -571,7 +569,41 @@ mod tests {
             .unwrap();
         resolver.routes[default_index].display_name = "default".into();
         let response = resolver.models_response();
-        assert_eq!(response["data"][0]["display_name"], "qwen-plus");
+        assert_eq!(response["data"][0]["display_name"], "Qwen Plus");
+    }
+
+    #[test]
+    fn models_response_humanizes_machai_model_ids_and_role_display_names() {
+        let mut resolver = resolver();
+        resolver.routes[0].upstream_model = "deepseek-v4-pro".into();
+        resolver.routes[0].display_name = resolver.routes[0].upstream_model.clone();
+        resolver.routes[1].upstream_model = "deepseek-v4-1-flash".into();
+        resolver.routes[1].display_name = resolver.routes[1].upstream_model.clone();
+
+        let response = resolver.models_response();
+        let models = response["data"].as_array().unwrap();
+        for (id, upstream, expected_display) in [
+            (
+                "claude-csswitch-qwen-max-222222222222",
+                "deepseek-v4-pro",
+                "DeepSeek V4 Pro",
+            ),
+            (
+                "claude-csswitch-qwen-plus-111111111111",
+                "deepseek-v4-1-flash",
+                "DeepSeek V4 1 Flash",
+            ),
+            ("claude-opus-5", "deepseek-v4-pro", "DeepSeek V4 Pro"),
+            (
+                "claude-sonnet-5",
+                "deepseek-v4-1-flash",
+                "DeepSeek V4 1 Flash",
+            ),
+        ] {
+            let model = models.iter().find(|model| model["id"] == id).unwrap();
+            assert_eq!(model["display_name"], expected_display);
+            assert_eq!(resolver.resolve(id).unwrap().upstream_model(), upstream);
+        }
     }
 
     #[test]

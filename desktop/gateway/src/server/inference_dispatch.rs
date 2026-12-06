@@ -23,6 +23,10 @@ use super::http_codec::{
     write_codex_models_response, write_json, write_response, RequestHead,
 };
 
+pub(super) fn trace_model_catalog() -> bool {
+    std::env::var("CSSWITCH_TRACE_MODEL_CATALOG").as_deref() == Ok("1")
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct CodexComponents<'a> {
     pub(super) transport: Option<&'a codex_transport::CodexTransport>,
@@ -126,10 +130,18 @@ pub(super) fn handle_get(
     relay_models: &models::RelayModelCache,
     codex_models: Option<&codex_models::CodexModelCatalog>,
 ) {
-    let path = match strip_path_secret(dequery(target), cfg.auth_secret.as_deref()) {
+    let request_path = dequery(target);
+    let trace_static_catalog = request_path.ends_with("/v1/models")
+        && cfg.intent == crate::config::GatewayIntent::Formal
+        && cfg.provider != "codex"
+        && trace_model_catalog();
+    let path = match strip_path_secret(request_path, cfg.auth_secret.as_deref()) {
         AuthResult::Ok(path) => path,
         AuthResult::Forbidden => {
             forbidden_json(stream);
+            if trace_static_catalog {
+                eprintln!("model_catalog status=403");
+            }
             return;
         }
     };
@@ -173,9 +185,17 @@ pub(super) fn handle_get(
                     "catalog_unavailable",
                     "static model catalog is unavailable",
                 );
+                if trace_static_catalog {
+                    eprintln!("model_catalog status=503");
+                }
                 return;
             };
-            write_json(stream, 200, "OK", resolver.models_response())
+            let response = resolver.models_response();
+            let model_count = response["data"].as_array().map_or(0, Vec::len);
+            write_json(stream, 200, "OK", response);
+            if trace_static_catalog {
+                eprintln!("model_catalog status=200 model_count={model_count}");
+            }
         }
         "/v1/models" if cfg.provider == "qwen" => {
             write_json(stream, 200, "OK", models::qwen_models_response())
@@ -316,6 +336,54 @@ fn sse_event(event: &str, data: &Value) -> Vec<u8> {
         serde_json::to_string(data).unwrap_or_else(|_| "{}".to_string())
     )
     .into_bytes()
+}
+
+fn forward_openai_chat_stream(
+    stream: &mut TcpStream,
+    cfg: &GatewayConfig,
+    body: Vec<u8>,
+    model_id: &str,
+    target_model: &str,
+    signer: &openai_chat::ReasoningSigner,
+) {
+    let upstream = match messages::open_chat_stream(cfg, body) {
+        Ok(upstream) => upstream,
+        Err(error) => {
+            api_error_json(stream, error.status, &error.detail);
+            return;
+        }
+    };
+    if write!(
+        stream,
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+    )
+    .and_then(|_| write_chunk(stream, &sse_event("ping", &json!({"type":"ping"}))))
+    .is_err()
+    {
+        return;
+    }
+    match openai_chat::stream::forward(
+        upstream.response,
+        model_id,
+        target_model,
+        signer,
+        |event, data| write_chunk(stream, &sse_event(event, data)),
+    ) {
+        Ok(()) => {}
+        Err(openai_chat::stream::StreamError::DownstreamWrite) => return,
+        Err(_) => {
+            if write_chunk(
+                stream,
+                &stream_error_event("OpenAI Chat upstream stream failed"),
+            )
+            .is_err()
+            {
+                return;
+            }
+        }
+    }
+    let _ = stream.write_all(b"0\r\n\r\n");
+    let _ = stream.flush();
 }
 
 pub(super) fn forward_stream_body<R, F>(
@@ -1212,13 +1280,21 @@ fn handle_messages(
             openai_chat::anthropic_to_openai(&raw, &target_model, &reasoning_signer)
                 .map(|body| (body, None))
         };
-        let (transformed, responses_metadata) = match transformed {
+        let (mut transformed, responses_metadata) = match transformed {
             Ok(result) => result,
             Err(e) => {
                 invalid_request_json(stream, &e);
                 return;
             }
         };
+        let live_chat = is_stream
+            && cfg.provider == "openai-custom"
+            && cfg.intent == crate::config::GatewayIntent::Formal
+            && std::env::var("CSSWITCH_OPENAI_CHAT_STREAM").as_deref() == Ok("1");
+        if live_chat {
+            transformed["stream"] = Value::Bool(true);
+            transformed["stream_options"] = json!({"include_usage":true});
+        }
         let body = match serde_json::to_vec(&transformed) {
             Ok(body) => body,
             Err(e) => {
@@ -1228,6 +1304,17 @@ fn handle_messages(
         };
         if let Some(metadata) = responses_metadata.as_ref() {
             log_responses_metadata(&transformed, metadata, is_stream);
+        }
+        if live_chat {
+            forward_openai_chat_stream(
+                stream,
+                cfg,
+                body,
+                &model_id,
+                &target_model,
+                &reasoning_signer,
+            );
+            return;
         }
         match messages::post_nonstream(cfg, body) {
             Ok(resp) => {

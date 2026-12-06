@@ -582,7 +582,25 @@ fn read_first_line(resp: &mut Response) -> Result<Vec<u8>, UpstreamError> {
 }
 
 pub fn open_stream(cfg: &GatewayConfig, body: Vec<u8>) -> Result<UpstreamStream, UpstreamError> {
-    let timeouts = inference_timeouts(cfg);
+    open_stream_with_timeouts(cfg, body, inference_timeouts(cfg))
+}
+
+pub(crate) fn open_chat_stream(
+    cfg: &GatewayConfig,
+    body: Vec<u8>,
+) -> Result<UpstreamStream, UpstreamError> {
+    let mut timeouts = inference_timeouts(cfg);
+    // A quiet experimental stream should not leave the user waiting longer
+    // than the previous buffered Chat request before the next bytes arrive.
+    timeouts.read_idle = timeouts.read_idle.min(timeouts.total);
+    open_stream_with_timeouts(cfg, body, timeouts)
+}
+
+fn open_stream_with_timeouts(
+    cfg: &GatewayConfig,
+    body: Vec<u8>,
+    timeouts: InferenceTimeouts,
+) -> Result<UpstreamStream, UpstreamError> {
     let started = Instant::now();
     let resp = post_with_timeouts(cfg, body, timeouts, false)?;
     if !resp.status().is_success() {

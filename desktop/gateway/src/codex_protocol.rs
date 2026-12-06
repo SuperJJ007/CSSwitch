@@ -1327,6 +1327,7 @@ fn add_bounded(
 pub struct SseDecoder {
     pending: Vec<u8>,
     event: Vec<u8>,
+    allow_done_marker: bool,
 }
 
 impl SseDecoder {
@@ -1334,6 +1335,14 @@ impl SseDecoder {
         Self {
             pending: Vec::new(),
             event: Vec::new(),
+            allow_done_marker: false,
+        }
+    }
+
+    pub(crate) fn openai_chat() -> Self {
+        Self {
+            allow_done_marker: true,
+            ..Self::new()
         }
     }
 
@@ -1380,7 +1389,7 @@ impl SseDecoder {
         if self.event.is_empty() {
             return Ok(Vec::new());
         }
-        let event = parse_sse_event(&self.event)?;
+        let event = parse_sse_event(&self.event, self.allow_done_marker)?;
         self.event.clear();
         Ok(vec![event])
     }
@@ -1390,7 +1399,7 @@ impl SseDecoder {
             if self.event.is_empty() {
                 return Ok(None);
             }
-            let event = parse_sse_event(&self.event)?;
+            let event = parse_sse_event(&self.event, self.allow_done_marker)?;
             self.event.clear();
             return Ok(Some(event));
         }
@@ -1418,7 +1427,7 @@ impl Default for SseDecoder {
     }
 }
 
-fn parse_sse_event(raw: &[u8]) -> Result<Value, ProtocolError> {
+fn parse_sse_event(raw: &[u8], allow_done_marker: bool) -> Result<Value, ProtocolError> {
     let text = std::str::from_utf8(raw)
         .map_err(|_| ProtocolError::upstream("upstream SSE is not UTF-8"))?;
     let mut data = Vec::new();
@@ -1430,8 +1439,17 @@ fn parse_sse_event(raw: &[u8]) -> Result<Value, ProtocolError> {
     if data.is_empty() {
         return Err(ProtocolError::upstream("upstream SSE event has no data"));
     }
-    serde_json::from_str(&data.join("\n"))
-        .map_err(|_| ProtocolError::upstream("upstream SSE JSON is invalid"))
+    if allow_done_marker && data == ["[DONE]"] {
+        return Ok(Value::String("[DONE]".into()));
+    }
+    let value: Value = serde_json::from_str(&data.join("\n"))
+        .map_err(|_| ProtocolError::upstream("upstream SSE JSON is invalid"))?;
+    if allow_done_marker && !value.is_object() {
+        return Err(ProtocolError::upstream(
+            "upstream OpenAI Chat SSE is not an object",
+        ));
+    }
+    Ok(value)
 }
 
 pub struct AnthropicEvent {

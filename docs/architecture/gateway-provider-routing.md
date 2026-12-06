@@ -58,6 +58,7 @@ CSSwitch 私有认证状态，并接收已校验的独立 network route。
 - 接受 Science 的 Anthropic-compatible endpoint；
 - 按 provider contract 路由 Anthropic Messages、OpenAI Chat/Responses、SSE、tools/tool results；
 - 提供 `/v1/models` 与严格 Science selector 映射；
+- 静态模型目录将从上游 ID 生成的小写连字符标签转换成可读展示名；模型选择器与角色别名使用同一展示名，推理仍按原始 selector 和上游 ID 路由；
 - Codex profile 使用 CSSwitch 私有 auth、动态 model catalog 与 Responses transport；
 - server 在 `accept` 前取得进程内 128 条全局连接额度，额度覆盖普通请求与完整
   CONNECT 生命周期；HTTP header/body 分别使用 10/30 秒绝对读取期限，响应写入
@@ -79,6 +80,14 @@ reviewer 或后续 tool-result 请求；Gateway 用 static model resolver 固定
 下一请求回放结果；provider 原生 server tool 则必须保留其 server block，不能改写成一个
 Science 没有 executor 的同名 client tool。标题、reviewer、environment/kernel 失败也不能
 反向写成主模型请求失败。
+
+从终端启动 Desktop 时，可以为正式 Gateway 显式开启以下诊断或实验开关：
+
+- `CSSWITCH_TRACE_MODEL_CATALOG=1`：为静态目录记录启用标记和 `/v1/models` 的
+  响应状态；成功时附目录条目数。日志不含请求路径、凭据或正文。
+- `CSSWITCH_OPENAI_CHAT_STREAM=1`：仅在自定义 OpenAI Chat 路由收到流式请求时，
+  请求上游 SSE 并提前转发首个文本或 thinking 块。工具参数和签名仍在收到
+  `[DONE]`、验证完整响应后返回。两个开关均默认关闭。
 
 Kimi 的 Anthropic-compatible 路由采用以下窄兼容：
 
