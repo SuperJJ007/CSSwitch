@@ -58,6 +58,7 @@ CSSwitch 私有认证状态，并接收已校验的独立 network route。
 - 接受 Science 的 Anthropic-compatible endpoint；
 - 按 provider contract 路由 Anthropic Messages、OpenAI Chat/Responses、SSE、tools/tool results；
 - 提供 `/v1/models` 与严格 Science selector 映射；
+- 静态模型目录将从上游 ID 生成的小写连字符标签转换成可读展示名；模型选择器与角色别名使用同一展示名，推理仍按原始 selector 和上游 ID 路由；
 - Codex profile 使用 CSSwitch 私有 auth、动态 model catalog 与 Responses transport；
 - server 在 `accept` 前取得进程内 128 条全局连接额度，额度覆盖普通请求与完整
   CONNECT 生命周期；HTTP header/body 分别使用 10/30 秒绝对读取期限，响应写入
